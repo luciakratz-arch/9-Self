@@ -4310,7 +4310,7 @@ window.gerarPdfLaudo = async function(laudoId, forcar) {
       resp = await fetch(CF, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ tipo, asa: asaFinal, subDom, subInt, subRem, nome, cargo, codigoId: l.codigoId||laudoId }),
+        body: JSON.stringify({ tipo, asa: asaFinal, subDom, subInt, subRem, nome, cargo, codigoId: l.codigoId||laudoId, data: l.dataTeste || l.criadoEm?.toDate?.().toISOString() || '' }),
       });
     } catch(netErr) {
       // Cloud Function inacessível (não deployada ou CORS)
