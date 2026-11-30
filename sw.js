@@ -1,4 +1,4 @@
-const CACHE_NAME = '9self-v9';
+const CACHE_NAME = '9self-v10';
 const ASSETS = [
   './index.html',
   './cadastro.html',

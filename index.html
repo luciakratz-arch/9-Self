@@ -2983,7 +2983,8 @@ window.validarCodigo = async function() {
     if(data.status==='arquivado'){errEl.textContent='Este código foi arquivado. Fale com quem enviou.';btn.textContent='Entrar';btn.disabled=false;return;}
     window._state.codigoAtivo = {id:docRef.id,...data};
     enterApp('colaborador', data.nomeDestinatario||'Colaborador', 'Acesso por Código');
-    setTimeout(()=>{ navigateTo('colab-teste'); iniciarTeste(); }, 100);
+    const guardado = resultadoPendente(data.codigo);
+    setTimeout(()=>{ navigateTo('colab-teste'); if(guardado) retomarResultado(guardado); else iniciarTeste(); }, 100);
   } catch(e){errEl.textContent='Erro ao validar código. Tente novamente.';}
   btn.textContent='Entrar'; btn.disabled=false;
 };
@@ -3666,87 +3667,57 @@ window.confirmarSubtipos = function() {
   salvarResultadoFinal();
 };
 
+// Resultado que ainda não foi salvo fica guardado neste aparelho, pelo código.
+const chavePendente = (codigo) => 'nself_pendente:' + codigo;
+function resultadoPendente(codigo) {
+  try { return JSON.parse(localStorage.getItem(chavePendente(codigo)) || 'null'); } catch(_) { return null; }
+}
+function apagarPendente(codigo) { try { localStorage.removeItem(chavePendente(codigo)); } catch(_) {} }
+
+// Volta o resultado guardado para a tela e tenta salvar de novo.
+function retomarResultado(r) {
+  TS = { etapa:'subtipos', tipoFinal:r.tipo, asaDom:r.asaDominante, asaSec:r.asaSecundaria,
+    subDom:r.subtipoDominante, subInt:r.subtipoIntermediario, subRem:r.subtipoRemissivo,
+    scoresM1:r.scoresM1, gi:r.grupoI, gii:r.grupoII };
+  salvarResultadoFinal();
+}
+
+function mostrarFalhaAoSalvar(erro) {
+  const caixa = document.getElementById('testeContent');
+  caixa.innerHTML = `<div style="text-align:center;padding:40px 20px;max-width:440px;margin:0 auto;">
+    <div style="font-size:18px;font-weight:700;color:#B42318;margin-bottom:10px;">Seu resultado ainda não foi salvo</div>
+    <p style="line-height:1.7;color:var(--gray);margin-bottom:8px;">Suas respostas estão guardadas neste aparelho. Toque no botão para tentar de novo.</p>
+    <p id="falhaMotivo" style="line-height:1.7;color:var(--gray);margin-bottom:18px;"></p>
+    <button class="btn btn-primary" style="padding:14px 32px;" id="btnSalvarDeNovo">Tentar salvar de novo</button>
+    <p style="font-size:12px;line-height:1.7;color:var(--gray);margin-top:16px;">Se continuar, avise quem enviou o seu código. Não é preciso responder o teste outra vez neste aparelho: entre com o mesmo código.</p>
+  </div>`;
+  const motivo = erro && (erro.code === 'functions/failed-precondition' || erro.code === 'functions/resource-exhausted') ? erro.message : 'Confira a sua internet.';
+  document.getElementById('falhaMotivo').textContent = motivo;
+  document.getElementById('btnSalvarDeNovo').addEventListener('click', salvarResultadoFinal);
+}
+
 async function salvarResultadoFinal() {
   document.getElementById('testeContent').innerHTML=`<div style="text-align:center;padding:48px;color:var(--gray);">Calculando seu perfil... 🔮</div>`;
   const cod = window._state.codigoAtivo;
-  let feitoNoServidor = false;
-  try {
-    if(cod && cod.codigo){
-      const rs = await httpsCallable(_fn, 'nselfSalvarResultado')({ codigo: cod.codigo, resultado: {
-        tipo: TS.tipoFinal, asaDominante: TS.asaDom, asaSecundaria: TS.asaSec,
-        subtipoDominante: TS.subDom, subtipoIntermediario: TS.subInt, subtipoRemissivo: TS.subRem,
-        scoresM1: TS.scoresM1, grupoI: TS.gi, grupoII: TS.gii } });
+  if(cod && cod.codigo){
+    const resultado = {
+      tipo: TS.tipoFinal, asaDominante: TS.asaDom, asaSecundaria: TS.asaSec,
+      subtipoDominante: TS.subDom, subtipoIntermediario: TS.subInt, subtipoRemissivo: TS.subRem,
+      scoresM1: TS.scoresM1, grupoI: TS.gi, grupoII: TS.gii };
+    try { localStorage.setItem(chavePendente(cod.codigo), JSON.stringify(resultado)); } catch(_) {}
+    try {
+      const rs = await httpsCallable(_fn, 'nselfSalvarResultado')({ codigo: cod.codigo, resultado });
       window._state.laudoDocId = rs.data.laudoId;
       if(rs.data.pdfUrl) window._state.laudoUrl = rs.data.pdfUrl;
       else { const btnG = document.getElementById('btnGerarLaudo'); if(btnG) btnG.style.display = 'block'; }
-      feitoNoServidor = true;
+    } catch(eSrv){
+      console.warn('nselfSalvarResultado:', eSrv && (eSrv.code || eSrv.message));
+      const jaSalvo = eSrv && eSrv.code === 'functions/failed-precondition' && /já foi usado/i.test(eSrv.message || '');
+      if(!jaSalvo){ mostrarFalhaAoSalvar(eSrv); return; }
+      showToast(eSrv.message, 'error');
     }
-  } catch(eSrv){
-    console.warn('nselfSalvarResultado:', eSrv && (eSrv.code || eSrv.message));
-    if(eSrv && eSrv.code === 'functions/failed-precondition'){ showToast(eSrv.message || 'Este código já foi usado.','error'); feitoNoServidor = true; }
+    apagarPendente(cod.codigo);
   }
-  try {
-    if(cod && !feitoNoServidor){
-      await updateDoc(doc(db,'nself_codigos',cod.id),{status:'usado',usadoEm:serverTimestamp()});
-      const laudoRef = await addDoc(collection(db,'nself_laudos'),{
-        nome: cod.nomeDestinatario||'Anônimo',
-        empresa: cod.empresa||'PF',
-        empresaId: cod.empresa && cod.empresa !== 'PF' ? cod.empresa : null,
-        empresaNome: cod.empresaNome || null,
-        codigoId: cod.id,
-        tipo: TS.tipoFinal,
-        tipoNome: NOMES_TIPO[TS.tipoFinal],
-        asaDominante: TS.asaDom,
-        asaSecundaria: TS.asaSec,
-        subtipoDominante: TS.subDom,
-        subtipoIntermediario: TS.subInt,
-        subtipoRemissivo: TS.subRem,
-        scoresM1: TS.scoresM1,
-        scoresSubtipo: TS.subScores,
-        grupoI: TS.gi, grupoII: TS.gii,
-        criadoEm: serverTimestamp(),
-      });
-      window._state.laudoDocId = laudoRef.id;
-
-      // Gerar PDF automaticamente em background (não bloqueia a tela do colaborador)
-      try {
-        const ASAS_VALIDAS = {1:[2,9],2:[1,3],3:[2,4],4:[3,5],5:[4,6],6:[5,7],7:[6,8],8:[7,9],9:[8,1]};
-        const asaFinal = ASAS_VALIDAS[TS.tipoFinal]?.includes(TS.asaDom) ? TS.asaDom : ASAS_VALIDAS[TS.tipoFinal][0];
-        const CF_AUTO = 'https://gerar-laudo-pdf-437375609844.southamerica-east1.run.app';
-        const _ctrl = new AbortController();
-        const _timer = setTimeout(() => _ctrl.abort(), 10000); // timeout 10s
-        const respAuto = await fetch(CF_AUTO, {
-          method: 'POST',
-          signal: _ctrl.signal,
-          headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({
-            tipo: TS.tipoFinal, asa: asaFinal,
-            subDom: TS.subDom, subInt: TS.subInt, subRem: TS.subRem,
-            nome: cod.nomeDestinatario || 'Participante',
-            cargo: cod.cargo || '',
-            codigoId: laudoRef.id,
-          }),
-        });
-        clearTimeout(_timer);
-        if(respAuto.ok) {
-          const dataAuto = await respAuto.json();
-          if(dataAuto.url) {
-            window._state.laudoUrl = dataAuto.url;
-            await updateDoc(doc(db,'nself_laudos', laudoRef.id), {
-              pdfUrl: dataAuto.url,
-              pdfPath: dataAuto.path || '',
-              geradoEm: serverTimestamp(),
-            });
-          }
-        }
-      } catch(ePdf){
-        console.warn('Geração automática PDF:', ePdf);
-        // Mostrar botão manual só se falhou
-        const btnG = document.getElementById('btnGerarLaudo');
-        if(btnG) btnG.style.display = 'block';
-      }
-    }
-  } catch(e){ console.warn('Salvar resultado:',e); }
 
   // Mostrar resultado
   const nomeSub = {
